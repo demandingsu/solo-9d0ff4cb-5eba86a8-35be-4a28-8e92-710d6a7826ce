@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+{% block title %}{{ canvas.name }} · 描线校对台{% endblock %}
+{% block content %}
+<div class="canvas-head">
+  <div class="canvas-title">
+    <a href="/" class="back-link">← 底稿列表</a>
+    <h1 id="canvas-name">{{ canvas.name }}</h1>
+    <span class="badge" id="meta-size">{{ canvas.width }}×{{ canvas.height }}</span>
+    <span class="badge" id="meta-rev">版本 rev {{ canvas.rev }}</span>
+    <span class="badge badge-ink" id="meta-count">{{ 0 }} 笔</span>
+  </div>
+  <div class="head-actions">
+    <button class="btn btn-ghost" id="seed-btn" type="button" title="追加一套与演示底稿对齐的示例笔迹">
+      载入演示笔迹
+    </button>
+    <button class="btn btn-primary" id="preview-btn" type="button">
+      <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+      预览清稿
+      <span class="stale-dot" id="preview-stale-dot" hidden></span>
+    </button>
+  </div>
+</div>
+
+<div class="workbench">
+  <section class="card stage-card" aria-label="描线画布">
+    <div class="toolbar">
+      <div class="tool-group" role="group" aria-label="画笔工具">
+        <button class="tool-btn active" data-tool="ink" id="tool-ink" type="button" aria-pressed="true">
+          <span class="tool-dot ink-dot"></span>墨线
+        </button>
+        <button class="tool-btn" data-tool="eraser" id="tool-eraser" type="button" aria-pressed="false">
+          <span class="tool-dot eraser-dot"></span>橡皮
+        </button>
+      </div>
+
+      <div class="tool-group slider-group">
+        <label for="width-range">笔宽
+          <input type="range" id="width-range" min="1" max="40" step="1" value="4">
+          <output id="width-value">4</output>px
+        </label>
+      </div>
+
+      <div class="tool-group color-group" id="color-group" role="group" aria-label="墨色">
+        <button class="color-swatch active" data-color="#1c1a17" style="--sw:#1c1a17" title="墨黑" aria-label="墨黑" type="button"></button>
+        <button class="color-swatch" data-color="#33415c" style="--sw:#33415c" title="黛蓝" aria-label="黛蓝" type="button"></button>
+        <button class="color-swatch" data-color="#9e2b25" style="--sw:#9e2b25" title="朱砂" aria-label="朱砂" type="button"></button>
+      </div>
+
+      <div class="tool-group slider-group opacity-group">
+        <label for="base-opacity">底稿浓度
+          <input type="range" id="base-opacity" min="10" max="100" step="1" value="55">
+          <output id="opacity-value">55%</output>
+        </label>
+      </div>
+    </div>
+
+    <div class="stage-scroll" id="stage-scroll">
+      <div class="stage" id="stage">
+        <img id="base-img" alt="上传的 PNG 底稿（仅作描线参照，不导出）" draggable="false">
+        <canvas id="ink-canvas" width="{{ canvas.width }}" height="{{ canvas.height }}"
+                aria-label="描线画布，按住拖动落笔"></canvas>
+        <div class="stage-hint" id="stage-hint">在底稿上按住拖动即可描线 · 橡皮只擦它之前的墨线</div>
+      </div>
+    </div>
+
+    <div class="stage-foot">
+      <span id="save-status" class="save-status" role="status">正在载入底稿…</span>
+      <span class="muted small">笔迹坐标按底稿原图像素记录；导出 PNG 与底稿同尺寸、透明背景、不含底稿。</span>
+    </div>
+  </section>
+
+  <aside class="side-panel">
+    <section class="card stroke-card">
+      <div class="panel-head">
+        <h2>笔迹表 <span class="panel-count" id="table-count">0</span></h2>
+        <button class="btn btn-danger-ghost btn-small" id="clear-btn" type="button">清空全部</button>
+      </div>
+      <p class="panel-tip">按落笔顺序成图。点「撤笔」只删除这一笔（任意位置），其余笔顺序不变；点行可在图上定位。</p>
+      <div class="stroke-table-wrap">
+        <table class="stroke-table">
+          <thead>
+            <tr><th class="col-order">#</th><th>笔类</th><th class="col-num">宽</th><th class="col-num">点</th><th class="col-ops">操作</th></tr>
+          </thead>
+          <tbody id="stroke-tbody"></tbody>
+        </table>
+        <div class="empty-state small" id="stroke-empty">
+          <p>还没有笔迹。<br>选「墨线」在底稿上描第一笔，或点右上角「载入演示笔迹」。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="card jobs-card">
+      <div class="panel-head">
+        <h2>导出记录</h2>
+        <button class="btn btn-small" id="refresh-jobs" type="button">刷新</button>
+      </div>
+      <div id="jobs-list" class="jobs-list">
+        <div class="muted small">尚无导出。预览清稿并确认后，这里会出现下载链接。</div>
+      </div>
+    </section>
+  </aside>
+</div>
+
+<!-- 清稿预览 / 确认导出 模态 -->
+<div class="modal-overlay" id="preview-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+    <div class="modal-head">
+      <h2 id="preview-title">清稿预览 · 透明 PNG</h2>
+      <button class="icon-btn" id="modal-close" aria-label="关闭预览" type="button">✕</button>
+    </div>
+
+    <div class="modal-banner" id="preview-banner" hidden role="alert"></div>
+
+    <div class="preview-checker">
+      <img id="preview-img" alt="服务端合成的清稿预览（棋盘格表示透明区域）">
+      <div class="preview-loading" id="preview-loading">正在按 SQLite 中的笔迹顺序合成清稿…</div>
+    </div>
+
+    <div class="preview-meta" id="preview-meta">尚未生成预览。</div>
+
+    <div class="modal-actions">
+      <button class="btn btn-ghost" id="preview-reload" type="button">↻ 重新预览</button>
+      <a class="btn btn-success" id="export-download" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        下载透明 PNG
+      </a>
+      <button class="btn btn-primary" id="confirm-export" type="button" disabled>确认导出透明 PNG</button>
+    </div>
+    <p class="modal-note">
+      确认时会校验预览版本：预览之后若在本窗口或另一窗口发生增笔/撤笔，确认将被退回并要求重新预览。
+      导出一经受理，即按确认瞬间的画面快照生成，另一窗口可继续描线。
+    </p>
+  </div>
+</div>
+
+<script>window.CANVAS_ID = {{ canvas.id }};</script>
+<script src="{{ url_for('static', filename='js/desk.js') }}"></script>
+{% endblock %}

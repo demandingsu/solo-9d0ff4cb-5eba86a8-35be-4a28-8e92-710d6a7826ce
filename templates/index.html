@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}底稿列表 · 古籍插图描线校对台{% endblock %}
+{% block content %}
+<section class="hero">
+  <h1>描错一笔，撤掉那一笔；<em>后来补的墨线原样保留</em></h1>
+  <p class="lede">
+    上传一张 PNG 作为底稿，在浏览器里逐笔描线。墨线与橡皮笔都按落笔顺序存入 SQLite；
+    笔迹表可以撤掉任意一笔，剩余笔迹按原顺序成图，橡皮只擦它之前的墨线。
+    校对员先预览不含底稿的清稿，再确认导出透明 PNG；预览后若有增笔或撤笔，确认会被退回重看。
+  </p>
+</section>
+
+<div class="index-grid">
+  <div class="card upload-card">
+    <h2><span class="step-no">1</span>上传 PNG 底稿</h2>
+    <form id="upload-form" novalidate>
+      <label class="field">
+        <span>底稿名称（可选）</span>
+        <input type="text" name="name" maxlength="80" placeholder="例如：山水卷·第三开">
+      </label>
+
+      <label class="dropzone" id="dropzone" for="png-file">
+        <input type="file" id="png-file" name="image" accept="image/png,.png" hidden>
+        <div class="dz-inner">
+          <svg class="dz-icon" viewBox="0 0 48 48" width="42" height="42" aria-hidden="true">
+            <path d="M24 6v22m0 0l-8-8m8 8l8-8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M8 34v4a4 4 0 0 0 4 4h24a4 4 0 0 0 4-4v-4" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>
+          </svg>
+          <p class="dz-main"><strong>点击选择</strong> 或把 PNG 拖到此处</p>
+          <p class="muted">仅接受 PNG · 长边 ≤ 2560px · 底稿只作描线参照，不会进入导出图</p>
+          <p id="dz-filename" class="dz-filename" hidden></p>
+        </div>
+      </label>
+
+      <div id="upload-error" class="form-error" role="alert" hidden></div>
+      <button class="btn btn-primary btn-block" type="submit" id="upload-btn">上传并开始描线</button>
+    </form>
+
+    <div class="divider"><span>没有现成底稿？</span></div>
+    <button class="btn btn-seal btn-block" id="demo-btn" type="button">
+      使用内置演示底稿「溪山图」
+    </button>
+    <p class="muted center small">内置底稿由程序绘制的淡墨山水线稿，创建后可一键载入配套演示笔迹。</p>
+  </div>
+
+  <div class="card list-card">
+    <h2><span class="step-no">2</span>我的底稿
+      <span class="count-pill">{{ canvases|length }}</span>
+    </h2>
+
+    {% if canvases %}
+    <div class="table-scroll">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>名称</th><th>尺寸</th><th>笔迹</th><th>已导出</th><th>创建时间 (UTC)</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for c in canvases %}
+          <tr>
+            <td class="name-cell">
+              <a href="/canvas/{{ c.id }}">{{ c.name }}</a>
+              <span class="row-sub">#{{ c.id }} · rev {{ c.rev }}</span>
+            </td>
+            <td class="num nowrap">{{ c.width }}×{{ c.height }}</td>
+            <td class="num">{{ c.stroke_count }}</td>
+            <td class="num">{{ c.export_count }}</td>
+            <td class="time nowrap">{{ c.created_at[:16].replace('T', ' ') }}</td>
+            <td class="nowrap">
+              <a class="btn btn-small" href="/canvas/{{ c.id }}">打开描线页 →</a>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty-state">
+      <div class="empty-seal">空</div>
+      <p>还没有底稿。上传一张 PNG，或先载入内置演示底稿走一遍流程。</p>
+    </div>
+    {% endif %}
+
+    <div class="flow-note">
+      <h3>校对与导出流程</h3>
+      <ol>
+        <li><b>描线</b>：墨线 / 橡皮两种笔，支持笔宽与墨色；橡皮按落笔顺序只擦它之前的墨线。</li>
+        <li><b>撤笔</b>：右侧「笔迹表」列出每一笔，可撤掉任意一笔（含橡皮笔），其余笔依序重绘。</li>
+        <li><b>预览</b>：服务端按 SQLite 笔迹合成清稿，棋盘格表示透明，底稿不入图。</li>
+        <li><b>确认</b>：预览后若有增笔或撤笔，确认被退回并提示重新预览；通过后按确认瞬间快照生成透明 PNG。</li>
+        <li><b>并行</b>：导出一经受理即锁定画面快照，另一窗口可同时继续描线，互不影响。</li>
+      </ol>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/index.js') }}"></script>
+{% endblock %}

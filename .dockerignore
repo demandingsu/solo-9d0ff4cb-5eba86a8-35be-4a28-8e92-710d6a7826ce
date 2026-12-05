@@ -1,0 +1,14 @@
+.git
+.gitignore
+data/*
+!data/.gitkeep
+tests
+tests/artifacts
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+*.md
+!README.md

@@ -1,0 +1,70 @@
+/workspace/tests/self_test.py:161: DeprecationWarning: Image.Image.getdata is deprecated and will be removed in Pillow 14 (2027-10-15). Use get_flattened_data instead.
+  for r, g, b, a in img.getdata():
+
+=== 自测目标：http://127.0.0.1:41505 ===
+  [PASS] 健康检查 /healthz 返回 200 且 ok=true
+  [PASS] 首页可访问且含上传入口
+  [PASS] 上传 PNG 创建底稿成功（201，尺寸 480×320）
+  [PASS] 描线页含笔迹表/预览按钮/画布与 CANVAS_ID
+  [PASS] 伪装 PNG 的文本文件被拒绝（400 bad_png）
+  [PASS] 非法 kind 被拒绝（400）
+  [PASS] 空点列笔迹被拒绝（400）
+  [PASS] 四笔写入后 rev=4
+  [PASS] 预览头返回 X-Canvas-Rev=4
+  [PASS] 交叠：A 左段（橡皮之外）仍为墨
+  [PASS] 交叠：A 右段（橡皮之外）仍为墨
+  [PASS] 交叠：B 竖线在橡皮上方仍为墨
+  [PASS] 交叠：B 竖线在橡皮下方仍为墨
+  [PASS] 橡皮语义：E 走廊内 A/B 被擦净 (240,90) 透明
+  [PASS] 橡皮之后的补线 C 保留 (240,96) 为墨
+  [PASS] 底稿颜色不入图（无纸色/暖色像素）
+  [PASS] 预览图为 RGBA 且尺寸=底稿 480×320
+  [PASS] 删除任意笔迹 A 返回 200 且 rev=5
+  [PASS] 删除后剩余笔迹按原 seq 顺序为 B(ink,2)/E(eraser,3)/C(ink,4)
+  [PASS] 撤掉 A 后：原 A 左段 (90,90) 变透明
+  [PASS] 撤掉 A 后：原 A 右段 (400,90) 变透明
+  [PASS] 撤掉 A 后：交叠竖线 B 上段保留
+  [PASS] 撤掉 A 后：交叠竖线 B 下段保留
+  [PASS] 撤掉 A 后：后来补的 C 仍保留
+  [PASS] rev 匹配时确认导出 201
+  [PASS] 作业记录 snapshot_rev=5 且提供下载地址
+  [PASS] J1 导出像素与撤笔后预览一致（C 在、A 不在）
+  [PASS] 窗口二增笔 D 后 rev=6
+  [PASS] 两窗口：受理后的 J1 不含窗口二新笔 D（120,280 透明）
+  [PASS] 两窗口：当前预览 rev6 含新笔 D（120,280 为墨）
+  [PASS] 再增笔 G 后 rev=7
+  [PASS] 预览后增笔：旧 rev 确认被退回 409 stale_preview
+  [PASS] 缺少 preview_rev 返回 400
+  [PASS] 重新预览得到 rev7
+  [PASS] 重新预览后确认导出 201
+  [PASS] J2 含 G（80,40）与 D（120,280）与 C（240,96）
+  [PASS] 导出记录列表包含 J1/J2（至少 2 条，新的在前）
+  [PASS] 不存在的作业下载返回 404
+  [PASS] 删除不存在的笔迹返回 404
+  [PASS] 橡皮生效：中段 (150,100) 透明
+  [PASS] 橡皮之外：左段 (60,100) 墨、右段 (240,100) 墨
+  [PASS] 撤掉橡皮笔 200
+  [PASS] 撤橡皮后：整条墨线恢复，中段 (150,100) 重新为墨
+  [PASS] 撤橡皮后笔迹表只剩 L
+
+  -- 两线程并发竞态（8 轮）--
+  [PASS] 轮 1: 增笔先提交 → 导出 409 退回（正确）
+  [PASS] 轮 2: 导出先受理 → 快照不含本轮新点 (110,280)
+  [PASS] 轮 3: 增笔先提交 → 导出 409 退回（正确）
+  [PASS] 轮 4: 导出先受理 → 快照不含本轮新点 (210,280)
+  [PASS] 轮 5: 增笔先提交 → 导出 409 退回（正确）
+  [PASS] 轮 6: 导出先受理 → 快照不含本轮新点 (310,280)
+  [PASS] 轮 7: 增笔先提交 → 导出 409 退回（正确）
+  [PASS] 轮 8: 增笔先提交 → 导出 409 退回（正确）
+  [PASS] 竞态结束后最终预览含全部 8 个窗口二新点
+  [PASS] 竞态后按最新 rev 导出 201
+  [PASS] 最终导出含全部 8 个新点
+  竞态统计：导出先受理 3 轮，增笔先到被退回 5 轮（两者均为合法不变量）
+  [PASS] SQLite strokes 表：主底稿最终 5 笔（B,E,C,D,G；A 已撤）
+  [PASS] SQLite 审计：J1 快照 rev=5 且不含 D 的 y=280、含 C 的 y=96
+  [PASS] SQLite export_jobs 表有作业记录（J1/J2/竞态/最终）
+  [PASS] SQLite 中橡皮笔与墨线同表存储（kind 取值正确）
+  [PASS] 导出 PNG 文件确实落盘 exports/
+
+=== 自测结果：60 通过 / 0 失败 / 共 60 项 ===
+证据产物目录：/workspace/tests/artifacts

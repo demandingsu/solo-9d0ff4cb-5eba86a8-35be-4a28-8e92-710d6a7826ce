@@ -1,0 +1,26 @@
+services:
+  tracing-web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: gusu-illustration-tracing:1.0.0
+    container_name: gusu-tracing-web
+    ports:
+      - "8000:8000"
+    environment:
+      # SQLite 数据库、上传底稿、导出 PNG 全部落在挂载卷中
+      DATA_DIR: /data
+    volumes:
+      # 宿主 ./data 持久化 app.db、uploads/、exports/，重启不丢笔迹
+      - ./data:/data
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3); raise SystemExit(0 if r.status==200 else 1)"
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 6s
