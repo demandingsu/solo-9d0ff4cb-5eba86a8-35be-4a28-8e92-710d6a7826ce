@@ -53,6 +53,7 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> Flask:
     data_path = Path(data_dir or os.environ.get("DATA_DIR") or DEFAULT_DATA_DIR)
     (data_path / "uploads").mkdir(parents=True, exist_ok=True)
     (data_path / "exports").mkdir(parents=True, exist_ok=True)
+    (data_path / "patches").mkdir(parents=True, exist_ok=True)
 
     app = Flask(
         __name__,
@@ -93,7 +94,17 @@ def stroke_to_dict(row: Any) -> dict[str, Any]:
         points = json.loads(row["points"])
     except (ValueError, TypeError):
         points = []
-    return {
+    patch = None
+    try:
+        raw_patch = row["patch"] if "patch" in row.keys() else ""
+    except (IndexError, KeyError):
+        raw_patch = ""
+    if raw_patch:
+        try:
+            patch = json.loads(raw_patch)
+        except (ValueError, TypeError):
+            patch = None
+    result = {
         "id": row["id"],
         "canvas_id": row["canvas_id"],
         "seq": row["seq"],
@@ -101,8 +112,14 @@ def stroke_to_dict(row: Any) -> dict[str, Any]:
         "points": points,
         "width": row["width"],
         "color": row["color"],
+        "patch": patch,
         "created_at": row["created_at"],
     }
+    if isinstance(patch, dict) and patch.get("crop"):
+        result["patch"]["crop_url"] = (
+            f"/api/canvases/{row['canvas_id']}/patches/{row['id']}/crop.png"
+        )
+    return result
 
 
 def job_to_dict(row: Any) -> dict[str, Any]:
@@ -176,6 +193,93 @@ def validate_color(raw: Any, kind: str) -> str:
     if isinstance(raw, str) and COLOR_RE.match(raw.strip()):
         return raw.strip().lower()
     return "#1c1a17"
+
+
+def _finite_int(value: Any, field: str, *, default: int | None = None) -> int:
+    if value is None and default is not None:
+        return default
+    if isinstance(value, bool):
+        raise ValueError(f"{field} 必须是整数像素坐标")
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{field} 必须是数字")
+    if not math.isfinite(fv):
+        raise ValueError(f"{field} 包含非法数值")
+    return int(round(fv))
+
+
+def validate_patch_request(body: dict[str, Any], canvas_row: Any) -> dict[str, Any]:
+    """校验贴片请求：来源必须是本底稿已完成的导出清稿，矩形/落点为原像素整数。
+
+    返回 ``(source_row, rect, dst)`` 所需的归一化描述字典。
+    """
+    job_id = body.get("source_job")
+    if not isinstance(job_id, str) or not job_id.strip():
+        raise ValueError("请先选择本底稿一份已导出的清稿作为贴片来源")
+    job = get_db().execute(
+        "SELECT * FROM export_jobs WHERE id = ?", (job_id.strip(),)
+    ).fetchone()
+    if job is None or job["canvas_id"] != canvas_row["id"]:
+        raise ValueError("贴片来源必须是本底稿已导出的清稿（作业不存在或属于其他底稿）")
+    if job["status"] != "done" or not job["png_path"] or not Path(job["png_path"]).is_file():
+        raise ValueError("所选清稿尚未生成完成，不能框取贴片")
+
+    rect = body.get("rect")
+    if not isinstance(rect, dict):
+        raise ValueError("缺少框选矩形 rect {x,y,w,h}")
+    sx = _finite_int(rect.get("x"), "矩形 x")
+    sy = _finite_int(rect.get("y"), "矩形 y")
+    pw = _finite_int(rect.get("w"), "矩形宽")
+    ph = _finite_int(rect.get("h"), "矩形高")
+    if pw < 1 or ph < 1:
+        raise ValueError("框选矩形的宽和高至少为 1 像素")
+    if pw > MAX_SIDE or ph > MAX_SIDE:
+        raise ValueError(f"贴片矩形边长不能超过 {MAX_SIDE}px")
+    cw, ch = int(canvas_row["width"]), int(canvas_row["height"])
+    if sx < 0 or sy < 0 or sx + pw > cw or sy + ph > ch:
+        raise ValueError(
+            f"框选矩形超出清稿范围（清稿 {cw}×{ch}，矩形 "
+            f"({sx},{sy},{pw}×{ph})）"
+        )
+
+    dst = body.get("dst")
+    if not isinstance(dst, dict):
+        raise ValueError("缺少贴入位置 dst {x,y}")
+    dx = _finite_int(dst.get("x"), "落点 x")
+    dy = _finite_int(dst.get("y"), "落点 y")
+    # 允许部分越界（浏览器 drawImage / 服务端合成都会裁到画布内），
+    # 但至少要有 1px 与画布相交，避免贴到完全不可见的位置。
+    if dx >= cw or dy >= ch or dx + pw <= 0 or dy + ph <= 0:
+        raise ValueError("贴入位置完全在画布之外，请把贴片放到画布内")
+    if abs(dx) > MAX_SIDE or abs(dy) > MAX_SIDE:
+        raise ValueError("贴入位置超出允许范围")
+
+    return {
+        "job": job,
+        "sx": sx, "sy": sy, "w": pw, "h": ph,
+        "dx": dx, "dy": dy,
+    }
+
+
+def crop_source_png(job_row: Any, sx: int, sy: int, pw: int, ph: int) -> tuple[bytes, tuple[int, int]]:
+    """从导出清稿 PNG 中按原像素裁出矩形，返回 PNG 字节与裁片尺寸。"""
+    path = Path(job_row["png_path"])
+    try:
+        with Image.open(path) as im:
+            im.load()
+            src = im.convert("RGBA")
+            if src.size != (int(job_row["width"] or 0), int(job_row["height"] or 0)):
+                # 作业尺寸列与文件不一致时以文件为准做边界保护
+                pass
+            crop = src.crop((sx, sy, sx + pw, sy + ph))
+            buf = io.BytesIO()
+            crop.save(buf, format="PNG")
+            return buf.getvalue(), crop.size
+    except ValueError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ValueError(f"清稿 PNG 无法裁剪：{exc}") from exc
 
 
 def read_png_dimensions(data: bytes) -> tuple[int, int]:
@@ -419,15 +523,99 @@ def _register_routes(app: Flask) -> None:
             raise
         return jsonify({"ok": True, "count": count, "rev": int(rev)}), 201
 
+    # ---------------- 贴片：从本底稿已导出的清稿框取矩形，原像素贴入 ---------------- #
+    @app.post("/api/canvases/<int:cid>/patches")
+    def create_patch(cid: int):
+        canvas_row = get_canvas_row(cid)  # 404 校验
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify(error="bad_json", message="请求体必须是 JSON"), 400
+        try:
+            spec = validate_patch_request(body, canvas_row)
+            crop_bytes, crop_size = crop_source_png(
+                spec["job"], spec["sx"], spec["sy"], spec["w"], spec["h"]
+            )
+        except ValueError as exc:
+            return jsonify(error="bad_patch", message=str(exc)), 400
+
+        # 裁片先落盘（内容不可变），再在事务内把贴片作为一笔写入同一顺序表
+        crop_name = f"patch_{uuid.uuid4().hex[:16]}.png"
+        crop_rel = f"patches/{crop_name}"
+        crop_path = Path(current_app.config["DATA_DIR"]) / crop_rel
+        crop_path.parent.mkdir(parents=True, exist_ok=True)
+        crop_path.write_bytes(crop_bytes)
+
+        db = get_db()
+        patch_desc = {
+            "source_job": spec["job"]["id"],
+            "source_rev": int(spec["job"]["snapshot_rev"] or 0),
+            "sx": spec["sx"], "sy": spec["sy"],
+            "w": spec["w"], "h": spec["h"],
+            "dx": spec["dx"], "dy": spec["dy"],
+            "crop": crop_rel,
+            "crop_size": list(crop_size),
+        }
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            seq = db.execute(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM strokes WHERE canvas_id = ?",
+                (cid,),
+            ).fetchone()[0]
+            cur = db.execute(
+                "INSERT INTO strokes (canvas_id, seq, kind, points, width, color, patch) "
+                "VALUES (?, ?, 'patch', '[]', 0, '#1c1a17', ?)",
+                (cid, int(seq), json.dumps(patch_desc, ensure_ascii=False, separators=(",", ":"))),
+            )
+            sid = int(cur.lastrowid)
+            db.execute("UPDATE canvases SET rev = rev + 1 WHERE id = ?", (cid,))
+            rev = db.execute("SELECT rev FROM canvases WHERE id = ?", (cid,)).fetchone()[0]
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+
+        row = db.execute("SELECT * FROM strokes WHERE id = ?", (sid,)).fetchone()
+        result = stroke_to_dict(row)
+        result["rev"] = int(rev)
+        return jsonify(result), 201
+
+    @app.get("/api/canvases/<int:cid>/patches/<int:sid>/crop.png")
+    def patch_crop_png(cid: int, sid: int):
+        get_canvas_row(cid)
+        row = get_db().execute(
+            "SELECT * FROM strokes WHERE id = ? AND canvas_id = ?", (sid, cid)
+        ).fetchone()
+        if row is None or row["kind"] != "patch":
+            abort(404)
+        try:
+            desc = json.loads(row["patch"] or "{}")
+        except (ValueError, TypeError):
+            abort(404)
+        rel = desc.get("crop") if isinstance(desc, dict) else None
+        if not isinstance(rel, str) or not rel:
+            abort(404)
+        data_root = Path(current_app.config["DATA_DIR"]).resolve()
+        crop_path = (data_root / rel).resolve()
+        try:
+            crop_path.relative_to(data_root)
+        except ValueError:
+            abort(404)
+        if not crop_path.is_file():
+            abort(404)
+        return send_file(str(crop_path), mimetype="image/png", max_age=3600)
+
     # ---------------- 清稿预览（服务端合成，与导出同一渲染器） ---------------- #
     @app.get("/api/canvases/<int:cid>/preview.png")
     def preview_png(cid: int):
         canvas = get_canvas_row(cid)
-        strokes = [stroke_to_dict(r) for r in list_stroke_rows(cid)]
+        rows = list_stroke_rows(cid)
+        strokes = [stroke_to_dict(r) for r in rows]
         png_bytes = _render_png(strokes, canvas["width"], canvas["height"])
+        patch_count = sum(1 for s in strokes if s["kind"] == "patch")
         resp = send_file(io.BytesIO(png_bytes), mimetype="image/png")
         resp.headers["X-Canvas-Rev"] = str(canvas["rev"])
         resp.headers["X-Stroke-Count"] = str(len(strokes))
+        resp.headers["X-Patch-Count"] = str(patch_count)
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -456,7 +644,7 @@ def _register_routes(app: Flask) -> None:
                 db.execute("ROLLBACK")
                 return jsonify(
                     error="stale_preview",
-                    message="预览之后笔迹已有增笔或撤笔，确认已退回，请重新预览清稿。",
+                    message="预览之后墨线、橡皮或贴片已有贴入/撤掉等变动，确认已退回，请重新预览清稿。",
                     preview_rev=preview_rev,
                     current_rev=current_rev,
                 ), 409
@@ -553,7 +741,9 @@ def _register_routes(app: Flask) -> None:
 
 
 def _render_png(strokes: list[dict[str, Any]], width: int, height: int) -> bytes:
-    image = render_strokes(strokes, width, height)
+    image = render_strokes(
+        strokes, width, height, data_dir=current_app.config["DATA_DIR"]
+    )
     buf = io.BytesIO()
     image.save(buf, format="PNG")
     return buf.getvalue()

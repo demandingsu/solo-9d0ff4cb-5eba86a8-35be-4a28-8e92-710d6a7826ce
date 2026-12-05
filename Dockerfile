@@ -18,7 +18,7 @@ COPY app /app/app
 COPY templates /app/templates
 COPY static /app/static
 
-RUN mkdir -p /data/uploads /data/exports
+RUN mkdir -p /data/uploads /data/exports /data/patches
 
 EXPOSE 8000
 

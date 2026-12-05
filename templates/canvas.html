@@ -31,6 +31,11 @@
         <button class="tool-btn" data-tool="eraser" id="tool-eraser" type="button" aria-pressed="false">
           <span class="tool-dot eraser-dot"></span>橡皮
         </button>
+        <button class="tool-btn tool-btn-patch" id="tool-patch" type="button"
+                title="从本底稿已导出的清稿中框取矩形，按原像素大小贴到画布另一处">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 15l3.2-3.2 2.4 2.4 2-2L19 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="9" r="1.4" fill="currentColor"/></svg>
+          贴片
+        </button>
       </div>
 
       <div class="tool-group slider-group">
@@ -59,7 +64,9 @@
         <img id="base-img" alt="上传的 PNG 底稿（仅作描线参照，不导出）" draggable="false">
         <canvas id="ink-canvas" width="{{ canvas.width }}" height="{{ canvas.height }}"
                 aria-label="描线画布，按住拖动落笔"></canvas>
-        <div class="stage-hint" id="stage-hint">在底稿上按住拖动即可描线 · 橡皮只擦它之前的墨线</div>
+        <canvas id="patch-ghost" width="{{ canvas.width }}" height="{{ canvas.height }}"
+                aria-hidden="true"></canvas>
+        <div class="stage-hint" id="stage-hint">在底稿上按住拖动即可描线 · 橡皮只擦它之前的墨线与贴片 · 「贴片」可从已导出清稿框取重复纹样</div>
       </div>
     </div>
 
@@ -75,16 +82,16 @@
         <h2>笔迹表 <span class="panel-count" id="table-count">0</span></h2>
         <button class="btn btn-danger-ghost btn-small" id="clear-btn" type="button">清空全部</button>
       </div>
-      <p class="panel-tip">按落笔顺序成图。点「撤笔」只删除这一笔（任意位置），其余笔顺序不变；点行可在图上定位。</p>
+      <p class="panel-tip">按落笔顺序成图。墨线、橡皮、贴片各占一行；点「撤笔/撤片」只删除这一条（任意位置），其余条目顺序不变；点行可在图上定位。</p>
       <div class="stroke-table-wrap">
         <table class="stroke-table">
           <thead>
-            <tr><th class="col-order">#</th><th>笔类</th><th class="col-num">宽</th><th class="col-num">点</th><th class="col-ops">操作</th></tr>
+            <tr><th class="col-order">#</th><th>笔类</th><th class="col-num" id="col-width-head">宽/尺寸</th><th class="col-num">点/框</th><th class="col-ops">操作</th></tr>
           </thead>
           <tbody id="stroke-tbody"></tbody>
         </table>
         <div class="empty-state small" id="stroke-empty">
-          <p>还没有笔迹。<br>选「墨线」在底稿上描第一笔，或点右上角「载入演示笔迹」。</p>
+          <p>还没有笔迹。<br>选「墨线」在底稿上描第一笔，点「贴片」从已导出清稿框取重复纹样，或点右上角「载入演示笔迹」。</p>
         </div>
       </div>
     </section>
@@ -127,9 +134,66 @@
       <button class="btn btn-primary" id="confirm-export" type="button" disabled>确认导出透明 PNG</button>
     </div>
     <p class="modal-note">
-      确认时会校验预览版本：预览之后若在本窗口或另一窗口发生增笔/撤笔，确认将被退回并要求重新预览。
-      导出一经受理，即按确认瞬间的画面快照生成，另一窗口可继续描线。
+      确认时会校验预览版本：预览之后若在本窗口或另一窗口发生增笔/撤笔（含贴入或撤掉贴片），确认将被退回并要求重新预览。
+      导出一经受理，即按确认瞬间的画面快照生成（贴片按确认时的矩形与位置出图），另一窗口可继续描线。
     </p>
+  </div>
+</div>
+
+<!-- 贴片：从已导出清稿框取矩形 -->
+<div class="modal-overlay" id="patch-modal" hidden>
+  <div class="modal modal-patch" role="dialog" aria-modal="true" aria-labelledby="patch-title">
+    <div class="modal-head">
+      <h2 id="patch-title">框取清稿纹样 · 原像素贴片</h2>
+      <button class="icon-btn" id="patch-modal-close" aria-label="关闭贴片对话框" type="button">✕</button>
+    </div>
+
+    <div class="modal-banner" id="patch-banner" hidden role="alert"></div>
+
+    <div class="patch-layout">
+      <section class="patch-col patch-source-col" aria-label="选择来源清稿">
+        <h3 class="patch-step-title"><span class="step-no">1</span>选择本底稿已导出的清稿</h3>
+        <div class="patch-source-list" id="patch-source-list">
+          <div class="muted small">正在载入导出记录…</div>
+        </div>
+        <button class="btn btn-ghost btn-small btn-block" id="patch-source-refresh" type="button">↻ 刷新导出记录</button>
+        <div class="patch-source-empty" id="patch-source-empty" hidden>
+          <p>还没有「已导出的清稿」。</p>
+          <p class="muted small">请先关闭本框，点「预览清稿」→「确认导出透明 PNG」生成一份清稿，再回到这里框取纹样。</p>
+          <button class="btn btn-primary btn-small btn-block" id="goto-preview-btn" type="button">去预览并导出清稿</button>
+        </div>
+      </section>
+
+      <section class="patch-col patch-crop-col" aria-label="框选矩形与落点">
+        <h3 class="patch-step-title"><span class="step-no">2</span>在清稿上拖框选矩形（坐标为清稿原像素）</h3>
+        <div class="crop-wrap checker" id="crop-wrap">
+          <canvas id="crop-canvas" width="10" height="10"></canvas>
+          <div class="crop-placeholder" id="crop-placeholder">先在左侧选择一份清稿</div>
+        </div>
+        <div class="crop-inputs">
+          <label>X<input type="number" id="crop-x" min="0" step="1" disabled></label>
+          <label>Y<input type="number" id="crop-y" min="0" step="1" disabled></label>
+          <label>宽<input type="number" id="crop-w" min="1" step="1" disabled></label>
+          <label>高<input type="number" id="crop-h" min="1" step="1" disabled></label>
+          <span class="muted small" id="crop-readout">尚未框选</span>
+        </div>
+
+        <h3 class="patch-step-title"><span class="step-no">3</span>贴到画布指定位置（矩形按 1:1 原像素，左上角坐标）</h3>
+        <div class="place-controls">
+          <label class="place-coord">落点 X<input type="number" id="dst-x" step="1" disabled></label>
+          <label class="place-coord">落点 Y<input type="number" id="dst-y" step="1" disabled></label>
+          <button class="btn btn-ghost" id="pick-position-btn" type="button" disabled>
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M4 4l7 16 2.2-6.8L20 11 4 4Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+            在画布上点选位置
+          </button>
+          <button class="btn btn-primary" id="create-patch-btn" type="button" disabled>贴入画布</button>
+        </div>
+        <p class="modal-note">
+          贴片在笔迹表中单独列为一笔，按落笔顺序参与成图：透明处露出排在它之前的墨线；
+          橡皮只擦排在它之前的墨线和贴片。贴错可在笔迹表点「撤片」，其余条目按原顺序成图。
+        </p>
+      </section>
+    </div>
   </div>
 </div>
 

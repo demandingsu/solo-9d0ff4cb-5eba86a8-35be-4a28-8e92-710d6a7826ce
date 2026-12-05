@@ -3,10 +3,13 @@
 语义
 ----
 1. 输出为与底稿同尺寸的 **透明 RGBA PNG**，绝不绘制底稿。
-2. 笔迹按 ``seq`` 升序逐笔合成：
+2. 条目按 ``seq`` 升序逐笔合成：
    - ``ink``    ：source-over 叠印墨色，圆头/圆接；
    - ``eraser`` ：destination-out —— 用橡皮轨迹的覆盖率对当前 alpha 相乘，
-                  因此**只擦除排在它之前的笔迹**；它之后的墨线不受影响。
+                  因此**只擦除排在它之前的笔迹与贴片**；它之后的墨线/贴片不受影响；
+   - ``patch``  ：把从「已导出清稿」裁出的矩形贴片按原像素大小 source-over 贴到
+                  ``(dx, dy)``；贴片自身透明处自然露出此前已合成的墨线/橡皮结果，
+                  贴片之后的橡皮仍可擦掉它。
 3. 每一笔先在 2 倍超采样的 L 型覆盖率遮罩上绘制（圆头用端点圆盘保证），
    再 LANCZOS 缩回目标尺寸得到抗锯齿覆盖率；墨线用常量色 + 覆盖率作 alpha
    层叠合（非预乘，颜色正确），橡皮用 ``alpha * (1 - coverage)`` 擦除。
@@ -15,7 +18,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Iterable, Sequence
+import os
+from pathlib import Path
+from typing import Any, Callable, Iterable, Sequence
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -101,19 +106,83 @@ def _coverage_mask(
     return mask
 
 
+def _coerce_patch(stroke: dict[str, Any]) -> dict[str, Any] | None:
+    """取出贴片描述（兼容 JSON 字符串与已解析字典）。"""
+    patch = stroke.get("patch")
+    if isinstance(patch, str):
+        try:
+            patch = json.loads(patch)
+        except (ValueError, TypeError):
+            return None
+    return patch if isinstance(patch, dict) else None
+
+
+def load_patch_image(
+    patch: dict[str, Any],
+    data_dir: str | os.PathLike[str] | None = None,
+) -> Image.Image | None:
+    """按贴片描述载入服务端裁好的贴片 PNG（RGBA）。
+
+    优先使用调用方预先挂好的 ``_patch_image``（测试/内存场景）；
+    否则按 ``crop`` 相对路径在 ``data_dir`` 下定位（路径限定在 data_dir 内）。
+    """
+    inline = patch.get("_patch_image")
+    if isinstance(inline, Image.Image):
+        return inline.convert("RGBA")
+    rel = patch.get("crop")
+    if not isinstance(rel, str) or not rel:
+        return None
+    base = Path(data_dir) if data_dir else Path.cwd()
+    path = (base / rel).resolve()
+    try:
+        path.relative_to(base.resolve())
+    except ValueError:
+        return None
+    if not path.is_file():
+        return None
+    with Image.open(path) as im:
+        im.load()
+        return im.convert("RGBA")
+
+
+def composite_patch(
+    canvas: Image.Image,
+    crop: Image.Image,
+    dx: float,
+    dy: float,
+) -> Image.Image:
+    """把贴片以原像素大小 source-over 贴到 ``(dx, dy)``，越界部分裁掉。"""
+    w, h = canvas.size
+    ix = int(round(dx))
+    iy = int(round(dy))
+    x0, y0 = max(0, ix), max(0, iy)
+    x1, y1 = min(w, ix + crop.width), min(h, iy + crop.height)
+    if x0 >= x1 or y0 >= y1:
+        return canvas
+    src_box = (x0 - ix, y0 - iy, x0 - ix + (x1 - x0), y0 - iy + (y1 - y0))
+    piece = crop.crop(src_box)
+    canvas.alpha_composite(piece, (x0, y0))
+    return canvas
+
+
 def render_strokes(
     strokes: Iterable[dict[str, Any]],
     width: int,
     height: int,
     supersample: int = 2,
+    data_dir: str | os.PathLike[str] | None = None,
+    patch_loader: Callable[[dict[str, Any]], Image.Image | None] | None = None,
 ) -> Image.Image:
-    """按顺序把笔迹合成为透明 RGBA 图。
+    """按顺序把条目（墨线/橡皮/贴片）合成为透明 RGBA 图。
 
     参数
     ----
-    strokes: 已按落笔顺序排好的笔迹字典，需含 ``kind/points/width/color``。
+    strokes: 已按落笔顺序排好的条目字典；ink/eraser 需含 ``kind/points/width/color``，
+             patch 需含 ``kind='patch'`` 与 ``patch`` 描述（或 ``_patch_image``）。
     width, height: 底稿像素尺寸（输出尺寸）。
     supersample: 覆盖率超采样倍数（抗锯齿）。
+    data_dir: 贴片裁片相对路径的根目录（通常是 Flask ``DATA_DIR``）。
+    patch_loader: 可选的自定义贴片加载器（优先级高于 data_dir 文件加载）。
     """
     width = int(width)
     height = int(height)
@@ -124,6 +193,21 @@ def render_strokes(
 
     for stroke in strokes:
         kind = stroke.get("kind", "ink")
+
+        if kind == "patch":
+            patch = _coerce_patch(stroke)
+            if patch is None:
+                continue
+            crop = None
+            if patch_loader is not None:
+                crop = patch_loader(patch)
+            if crop is None:
+                crop = load_patch_image(patch, data_dir)
+            if crop is None:
+                continue
+            composite_patch(canvas, crop, float(patch.get("dx", 0)), float(patch.get("dy", 0)))
+            continue
+
         pts = extract_points(stroke)
         if not pts:
             continue
@@ -154,11 +238,14 @@ def render_png_bytes(
     width: int,
     height: int,
     supersample: int = 2,
+    data_dir: str | os.PathLike[str] | None = None,
 ) -> bytes:
     """渲染并编码为 PNG 字节。"""
     import io
 
-    image = render_strokes(strokes, width, height, supersample=supersample)
+    image = render_strokes(
+        strokes, width, height, supersample=supersample, data_dir=data_dir
+    )
     buf = io.BytesIO()
     image.save(buf, format="PNG", optimize=False)
     return buf.getvalue()
